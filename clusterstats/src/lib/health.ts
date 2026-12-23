@@ -17,7 +17,8 @@ export interface Health {
     // crashed pod).
     rolling: { names: string[]; upgrading: string[]; total: number } | null
   }
-  backups: { oldestAgeSec: number | null; apps: number | null; outOfSync: number | null }
+  // oldestAgeSec and apps cover the hourly apps; GitLab backs up daily, so its age is separate.
+  backups: { oldestAgeSec: number | null; apps: number | null; gitlabAgeSec: number | null; outOfSync: number | null }
   flux: { total: number | null; syncing: number | null; failing: number | null; suspended: number | null }
 }
 
@@ -40,10 +41,13 @@ export const HEALTH_QUERIES = {
   cephRolling: `max by (deployment) (max_over_time((${ROLLING})[2m:30s]))`,
   cephUpgrading: SPEC_CHANGED,
   cephDaemons: `count(kube_deployment_spec_replicas${ROOK})`,
-  // Per app, when its source last finished a sync (within a day); report the app that has gone longest.
+  // Per hourly app, when its source last finished a sync (within a day); report the app that has gone longest.
   oldestBackupAge:
-    'time() - min(max by (obj_namespace, obj_name) (max_over_time(timestamp(changes(volsync_sync_duration_seconds_count{role="source"}[5m]) > 0)[1d:5m])))',
-  backupApps: 'count(volsync_sync_duration_seconds_count{role="source"})',
+    'time() - min(max by (obj_namespace, obj_name) (max_over_time(timestamp(changes(volsync_sync_duration_seconds_count{role="source",obj_name!="gitlab"}[5m]) > 0)[1d:5m])))',
+  backupApps: 'count(volsync_sync_duration_seconds_count{role="source",obj_name!="gitlab"})',
+  // increase, not changes: the count drops to 0 when VolSync restarts, which must not look like a backup.
+  gitlabBackupAge:
+    'time() - max(max_over_time(timestamp(increase(volsync_sync_duration_seconds_count{role="source",obj_name="gitlab"}[5m]) > 0)[7d:5m]))',
   outOfSync: 'sum(volsync_volume_out_of_sync)',
   fluxTotal: 'count(flux_resource_info)',
   // Not ready right now. Kustomizations go Ready=Unknown/False while a new revision reconciles, so this is usually transient.
@@ -80,7 +84,12 @@ export function buildHealth(r: Partial<Record<Key, PromVector>>): Health {
       },
       rolling: daemons === null ? null : { names: deployments(r.cephRolling), upgrading: deployments(r.cephUpgrading), total: daemons },
     },
-    backups: { oldestAgeSec: scalar(r.oldestBackupAge), apps: scalar(r.backupApps), outOfSync: scalar(r.outOfSync) },
+    backups: {
+      oldestAgeSec: scalar(r.oldestBackupAge),
+      apps: scalar(r.backupApps),
+      gitlabAgeSec: scalar(r.gitlabBackupAge),
+      outOfSync: scalar(r.outOfSync),
+    },
     flux: { total: scalar(r.fluxTotal), syncing: scalar(r.fluxSyncing), failing: scalar(r.fluxFailing), suspended: scalar(r.fluxSuspended) },
   }
 }
@@ -159,10 +168,20 @@ export function cephReading({ status, osdsUp, osds, pgs, rolling }: Health['ceph
   return { value: c.value, tone, note: [status === 0 ? null : c.code, ...pgFirst].filter(Boolean).join(' · ') }
 }
 
-export function backupReading({ oldestAgeSec, apps, outOfSync }: Health['backups']): Reading {
+export function backupReading({ oldestAgeSec, apps, gitlabAgeSec, outOfSync }: Health['backups']): Reading {
   if (oldestAgeSec === null) return { value: null, tone: 'neutral', note: '' }
-  const tone: Tone = (outOfSync ?? 0) > 0 || oldestAgeSec > 6 * 3600 ? 'bad' : oldestAgeSec > 2 * 3600 ? 'warn' : 'good'
-  const parts = [apps !== null && `oldest of ${apps} apps`, outOfSync ? `${outOfSync} out of sync` : null].filter(Boolean)
+  // No GitLab backup within the query's 7 days counts as overdue.
+  const gitlab = gitlabAgeSec ?? Infinity
+  const tone: Tone =
+    (outOfSync ?? 0) > 0 || oldestAgeSec > 6 * 3600 || gitlab > 30 * 3600
+      ? 'bad'
+      : oldestAgeSec > 2 * 3600 || gitlab > 26 * 3600
+        ? 'warn'
+        : 'good'
+  const daily = gitlabAgeSec === null ? 'GitLab: none in 7d' : `GitLab ${humanAge(gitlabAgeSec)} ago`
+  const oldest = apps !== null && `oldest of ${apps} apps`
+  // An overdue GitLab backup goes first, since the value shows the hourly apps.
+  const parts = [...(gitlab > 26 * 3600 ? [daily, oldest] : [oldest, daily]), outOfSync ? `${outOfSync} out of sync` : null].filter(Boolean)
   return { value: `${humanAge(oldestAgeSec)} ago`, tone, note: parts.join(' · ') }
 }
 
