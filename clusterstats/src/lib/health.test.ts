@@ -22,6 +22,7 @@ it('builds health from query results', () => {
       ],
       oldestBackupAge: v(2670.19),
       backupApps: v(26),
+      gitlabBackupAge: v(10380),
       outOfSync: v(0),
       fluxTotal: v(302),
       fluxSyncing: v(5),
@@ -36,7 +37,7 @@ it('builds health from query results', () => {
       pgs: { total: 81, clean: 80, degraded: 0, undersized: 1, recovering: 1 },
       rolling: { names: ['rook-ceph-mon-c'], upgrading: ['rook-ceph-mgr-a', 'rook-ceph-mon-c'], total: 12 },
     },
-    backups: { oldestAgeSec: 2670.19, apps: 26, outOfSync: 0 },
+    backups: { oldestAgeSec: 2670.19, apps: 26, gitlabAgeSec: 10380, outOfSync: 0 },
     flux: { total: 302, syncing: 5, failing: 2, suspended: 0 },
   })
 })

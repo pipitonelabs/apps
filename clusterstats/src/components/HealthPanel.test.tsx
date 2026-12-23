@@ -61,8 +61,16 @@ it('reads ceph states', () => {
 })
 
 it('reads backups and flux states', () => {
-  expect(backupReading({ oldestAgeSec: 2670, apps: 26, outOfSync: 0 })).toEqual({ value: '44m ago', tone: 'good', note: 'oldest of 26 apps' })
-  expect(backupReading({ oldestAgeSec: 2670, apps: 26, outOfSync: 2 }).tone).toBe('bad')
+  const h = 3600
+  const backups = { oldestAgeSec: 2670, apps: 26, gitlabAgeSec: 23 * h, outOfSync: 0 }
+  expect(backupReading(backups)).toEqual({ value: '44m ago', tone: 'good', note: 'oldest of 26 apps · GitLab 23h ago' })
+  expect(backupReading({ ...backups, outOfSync: 2 }).tone).toBe('bad')
+  expect(backupReading({ ...backups, oldestAgeSec: 3 * h }).tone).toBe('warn')
+  expect(backupReading({ ...backups, oldestAgeSec: 7 * h }).tone).toBe('bad')
+  // GitLab is daily: a missed run turns the tile and moves to the front of the note
+  expect(backupReading({ ...backups, gitlabAgeSec: 27 * h })).toEqual({ value: '44m ago', tone: 'warn', note: 'GitLab 1d 3h ago · oldest of 26 apps' })
+  expect(backupReading({ ...backups, gitlabAgeSec: 31 * h }).tone).toBe('bad')
+  expect(backupReading({ ...backups, gitlabAgeSec: null })).toEqual({ value: '44m ago', tone: 'bad', note: 'GitLab: none in 7d · oldest of 26 apps' })
   expect(fluxReading({ total: 302, syncing: 0, failing: 0, suspended: 0 })).toEqual({ value: 'All synced', tone: 'good', note: '302 resources' })
   expect(fluxReading({ total: 302, syncing: 5, failing: 3, suspended: 1 })).toEqual({ value: '3 failing', tone: 'bad', note: '302 resources · 1 suspended' })
   expect(fluxReading({ total: 302, syncing: 55, failing: 0, suspended: 0 })).toEqual({ value: 'Syncing', tone: 'warn', note: '55 updating · 302 resources' })
@@ -72,7 +80,7 @@ afterEach(cleanup)
 
 const health = {
   ceph: ceph(),
-  backups: { oldestAgeSec: 2670, apps: 26, outOfSync: 0 },
+  backups: { oldestAgeSec: 2670, apps: 26, gitlabAgeSec: 10380, outOfSync: 0 },
   flux: { total: 302, syncing: 0, failing: 0, suspended: 0 },
 }
 const gatus = (down: string[] = []): Gatus => ({
